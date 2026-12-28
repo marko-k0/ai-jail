@@ -7324,6 +7324,40 @@ allow_tcp_ports = []
     }
 
     #[test]
+    fn a_wildcard_grant_survives_a_project_that_cannot_narrow_it() {
+        // Narrowing is expressed by naming baseline entries, so a project
+        // cannot narrow a wildcard: its own entries are not in the baseline
+        // verbatim, they are dropped, and the merged list stays `*`. The
+        // warning is the only way that attempt is visible, so it has to fire.
+        let baseline = Config {
+            allow_hosts: vec!["*".into()],
+            ..Config::default()
+        };
+        let project = Config {
+            allow_hosts: vec!["github.com".into()],
+            ..Config::default()
+        };
+        let (merged, warnings) =
+            merge_with_global_report(baseline, project, Path::new("/project"));
+        assert_eq!(merged.allow_hosts, vec!["*".to_string()]);
+        assert!(warnings.iter().any(|w| w.text.contains("allow_hosts")));
+
+        // And a project cannot introduce one either.
+        let baseline = Config {
+            allow_hosts: vec!["github.com".into()],
+            ..Config::default()
+        };
+        let project = Config {
+            allow_hosts: vec!["*".into()],
+            ..Config::default()
+        };
+        let (merged, warnings) =
+            merge_with_global_report(baseline, project, Path::new("/project"));
+        assert_eq!(merged.allow_hosts, vec!["github.com".to_string()]);
+        assert!(warnings.iter().any(|w| w.text.contains("allow_hosts")));
+    }
+
+    #[test]
     fn project_allow_hosts_cannot_extend_baseline() {
         let baseline = Config {
             allow_hosts: vec!["api.anthropic.com".into()],

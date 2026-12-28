@@ -330,7 +330,11 @@ and 80, the widest form the flag has; naming a port pins it instead
 (`*:8443` opens only 8443). The address guard is unaffected, so loopback,
 private, ULA, link-local, carrier-grade NAT, and cloud-metadata addresses stay
 blocked, but every public service becomes reachable, so the launch review
-reports it as an OPEN grant and `--prompt-hosts` adds nothing under it.
+reports it as an OPEN grant, each connection it permits is logged with
+`"reason":"any-public-host"` rather than as a named entry, and
+`--prompt-hosts` adds nothing under it. A project `.ai-jail` narrows by
+naming baseline entries, so it cannot narrow a wildcard either: its
+`allow_hosts` entries are dropped with a warning.
 
 Private, ULA, and carrier-grade NAT addresses are blocked by default, even for
 an allowed hostname. For a self-hosted service, use the trusted
@@ -824,7 +828,7 @@ flag is CLI-only; no configuration key enables it.
 | `run_id`                         | 32 hex characters, the same for every line of one launch                                                                                                                                                                                                                                                               |
 | `host`, `port`                   | the requested target; `null` when no request was parsed                                                                                                                                                                                                                                                                |
 | `verdict`                        | `allow`, `deny` (refused by policy) or `error` (the connection failed: a malformed or oversized request, or an upstream or client that could not be reached or written to)                                                                                                                                             |
-| `reason`                         | why: `in-allowlist`, `secret-termination`, `prompt-allow`; `not-in-allowlist`, `port-not-allowed`, `forbidden-address-range`, `prompt-deny`, `prompt-no-answer`; `connection-cap`, `request-too-large`, `malformed-request`, `method-not-allowed`, `client-read-failed`, `upstream-unreachable`, `client-write-failed` |
+| `reason`                         | why: `in-allowlist`, `any-public-host`, `secret-termination`, `prompt-allow`; `not-in-allowlist`, `port-not-allowed`, `forbidden-address-range`, `prompt-deny`, `prompt-no-answer`; `connection-cap`, `request-too-large`, `malformed-request`, `method-not-allowed`, `client-read-failed`, `upstream-unreachable`, `client-write-failed` |
 | `bytes_up`, `bytes_down`         | bytes relayed to and from the upstream, counted even when the transfer ends early                                                                                                                                                                                                                                      |
 | `duration_ms`                    | from accept to close                                                                                                                                                                                                                                                                                                   |
 | `upstream_host`, `upstream_port` | only on a `secret-termination` line: the host and port the proxy itself dialed over TLS                                                                                                                                                                                                                                |

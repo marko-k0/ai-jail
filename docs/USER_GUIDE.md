@@ -268,7 +268,8 @@ allow_private_hosts = ["llm.internal.example:8000"]
 
 A `*` entry allows every public host on ports 443 and 80, or only on the port
 it names (`*:8443`). It is the widest form the flag has: the launch review
-reports it as an open grant, `--prompt-hosts` adds nothing to it, and
+reports it as an open grant, the egress log records permitted connections with
+reason `any-public-host`, `--prompt-hosts` adds nothing to it, and
 `allow_private_hosts = ["*"]` is refused. Loopback, private, link-local, and
 metadata addresses stay blocked.
 

@@ -945,7 +945,12 @@ fn handle_conn<S: ClientStream>(
             return;
         }
     };
-    let mut allow_reason = "in-allowlist";
+    let mut allow_reason = allowlist_allow_reason(
+        &shared.config.allowlist,
+        &host,
+        port,
+        shared.config.danger_any_port,
+    );
     let mut internal_ok = false;
     if prompting {
         match prompt_verdict(&shared, &host, port, &addrs) {
@@ -1352,6 +1357,33 @@ pub(crate) fn allowlist_permits(
             }
             Err(_) => false,
         })
+}
+
+/// Why a permitted connection passed the allowlist, from the entry that
+/// permitted it. A wildcard entry is reported as its own grant so the
+/// egress log distinguishes "any public host" from a named entry that
+/// happened to match; the port rules are the ones in
+/// [`allowlist_permits`], and `any_port` mirrors `danger_any_port`.
+pub(crate) fn allowlist_allow_reason(
+    allowlist: &[String],
+    host: &str,
+    port: u16,
+    any_port: bool,
+) -> &'static str {
+    let permitting = allowlist.iter().find_map(|entry| {
+        let (entry_host, entry_port) = split_allow_entry(entry).ok()?;
+        let covers_port = any_port
+            || match entry_port {
+                Some(named) => named == port,
+                None => DEFAULT_ALLOWED_PORTS.contains(&port),
+            };
+        (host_matches_entry(entry_host, host) && covers_port)
+            .then_some(entry_host)
+    });
+    match permitting {
+        Some(ANY_HOST_ENTRY) => "any-public-host",
+        _ => "in-allowlist",
+    }
 }
 
 /// Refuse a launch whose allowlist holds an entry [`split_allow_entry`]
@@ -2468,6 +2500,13 @@ mod tests {
         assert!(!allowlist_permits(&pinned, "anything.example", 443));
         // The launch validation accepts it, so it is not a silent typo.
         assert_eq!(validate_allowlist(&allowlist), Ok(()));
+        // Mixed with named entries it behaves like any other entry: the
+        // wildcard covers 443, and the named entry adds nothing.
+        let mixed = entries(&[ANY_HOST_ENTRY, "api.example.com"]);
+        assert!(allowlist_permits(&mixed, "api.example.com", 443));
+        assert!(allowlist_permits(&mixed, "other.example", 443));
+        assert!(!allowlist_permits(&mixed, "other.example", 22));
+        assert_eq!(validate_allowlist(&mixed), Ok(()));
     }
 
     #[test]
@@ -4485,6 +4524,48 @@ mod tests {
         let mut buf = [0_u8; 5];
         (&mut &s).read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"hello");
+        drop(s);
+        let got = wait_lines(&h.path, 1);
+        assert_eq!(got[0]["verdict"], "allow");
+        assert_eq!(got[0]["reason"], "in-allowlist");
+    }
+
+    #[test]
+    fn a_wildcard_permit_is_logged_as_its_own_grant() {
+        // The egress log has to say which grant permitted the connection:
+        // under a wildcard, "in-allowlist" would read the same as a named
+        // entry. The entry that permitted wins over the wildcard's presence.
+        let echo = echo_server();
+        // A bare `*` opens 443 and 80 only, so the port has to be named
+        // for the echo server; the reason comes from the entry, not the
+        // port form.
+        let mut config =
+            ProxyConfig::new(vec![format!("{ANY_HOST_ENTRY}:{echo}")]);
+        config.danger_allow_private = true;
+        let h = harness("any-host-log", config);
+        let s = send(
+            h.proxy.port(),
+            format!("CONNECT 127.0.0.1:{echo} HTTP/1.1\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(read_head(&s), REPLY_OK);
+        drop(s);
+        let got = wait_lines(&h.path, 1);
+        assert_eq!(got[0]["verdict"], "allow");
+        assert_eq!(got[0]["reason"], "any-public-host");
+
+        // A wildcard that names a port does not cover this one, so the
+        // named entry is what permits it and the reason says so.
+        let mut config = ProxyConfig::new(vec![
+            format!("*:{}", echo.wrapping_add(1)),
+            format!("127.0.0.1:{echo}"),
+        ]);
+        config.danger_allow_private = true;
+        let h = harness("mixed-log", config);
+        let s = send(
+            h.proxy.port(),
+            format!("CONNECT 127.0.0.1:{echo} HTTP/1.1\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(read_head(&s), REPLY_OK);
         drop(s);
         let got = wait_lines(&h.path, 1);
         assert_eq!(got[0]["verdict"], "allow");
