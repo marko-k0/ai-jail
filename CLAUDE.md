@@ -90,7 +90,8 @@ must durably verify its external destination before deleting the source.
   host IPC, and worktree metadata are opt-in. Do not weaken these defaults.
 - Network is the one default with two built-in filtered-egress exceptions,
   both of which only ever _add named hosts to a deny-by-default allowlist_,
-  never open unrestricted access:
+  never open unrestricted access (an explicit user `*` entry is the one
+  exception: opt-in, never derived, and reviewed as an OPEN grant):
   - Registry egress: when dev-toolchain support is enabled (the default) and
     neither `--network` nor `--no-network` is set, ai-jail default-allows a
     fixed list of package-registry hosts (`TOOLCHAIN_REGISTRY_HOSTS` in

@@ -191,7 +191,10 @@ OPTIONS:
     --allow-host <HOST[:PORT]>     Allow CONNECT egress to HOST and its subdomains via the
                                    built-in filtered proxy, on ports 443 and 80, or on PORT
                                    alone when named (github.com:22, [::1]:8443; repeatable;
-                                   implies filtered network mode; cannot combine with --network)
+                                   implies filtered network mode; cannot combine with --network).
+                                   A single * allows every public host on 443 and 80; *:PORT
+                                   opens only that port. Private and metadata addresses stay
+                                   blocked.
     --prompt-hosts / --no-prompt-hosts
                                    In filtered egress mode, ask through a desktop
                                    notification (notify-send) about unlisted hosts on
@@ -202,7 +205,8 @@ OPTIONS:
                                    Like --allow-host, with private, ULA, or CGNAT
                                    addresses also allowed on the granted ports.
                                    Omit PORT for 443 and 80. Name PORT to allow only it.
-                                   (repeatable, trusted config/CLI only)
+                                   No wildcard: name the host that must resolve to a
+                                   private address. (repeatable, trusted config/CLI only)
                                    Loopback, link-local, and metadata stay blocked.
     --forward-port <PORT>          Expose the host's 127.0.0.1:PORT on the sandbox's own
                                    loopback (repeatable; cannot combine with --network;

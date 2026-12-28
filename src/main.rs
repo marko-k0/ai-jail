@@ -329,6 +329,19 @@ fn validate_network_flags(config: &config::Config) -> Result<(), String> {
     }
     proxy::validate_allowlist(config.allow_hosts())?;
     proxy::validate_allowlist(config.allow_private_hosts())?;
+    // A wildcard belongs in the host list only. In the private-host list it
+    // would not widen a host list, it would switch the address guard off for
+    // every name, so keep the two doors distinct.
+    if config
+        .allow_private_hosts()
+        .iter()
+        .any(|host| host == proxy::ANY_HOST_ENTRY)
+    {
+        return Err(
+            "--allow-private-host does not take a wildcard: name the host that must resolve to a private address"
+                .into(),
+        );
+    }
     if config.network_enabled() {
         if config.has_filtered_hosts() {
             return Err("--network and --allow-host/--allow-private-host are mutually exclusive: filtered egress and unrestricted network cannot be combined".into());
@@ -3288,6 +3301,21 @@ mod tests {
         let error = validate_network_flags(&config).unwrap_err();
         assert!(error.contains("--allow-tcp-port is disabled"));
         assert!(error.contains("--allow-host"));
+    }
+
+    #[test]
+    fn a_wildcard_host_entry_launches_and_a_private_wildcard_is_refused() {
+        let wild = Config {
+            allow_hosts: vec![crate::proxy::ANY_HOST_ENTRY.into()],
+            ..Config::default()
+        };
+        assert_eq!(validate_network_flags(&wild), Ok(()));
+        let private = Config {
+            allow_private_hosts: vec![crate::proxy::ANY_HOST_ENTRY.into()],
+            ..Config::default()
+        };
+        let error = validate_network_flags(&private).unwrap_err();
+        assert!(error.contains("does not take a wildcard"), "{error}");
     }
 
     #[test]

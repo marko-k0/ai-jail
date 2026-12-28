@@ -1238,6 +1238,12 @@ fn normalize_host(host: &str) -> String {
 /// open every service it runs, SSH included, and nothing said so.
 pub(crate) const DEFAULT_ALLOWED_PORTS: [u16; 2] = [443, 80];
 
+/// An allowlist entry that matches every hostname: "the public internet",
+/// as distinct from `--network`'s "everything". It waives the name check
+/// only; [`address_is_allowed`] still refuses any answer inside loopback,
+/// private, link-local, CGNAT or cloud-metadata space.
+pub(crate) const ANY_HOST_ENTRY: &str = "*";
+
 /// An allowlist entry split into its host and the port it names, if any.
 /// `host:port` and `[v6]:port` name a port; a bare host or an IP literal
 /// names none -- an IPv6 literal's colons are never read as a port, so a
@@ -1286,7 +1292,17 @@ pub(crate) fn split_allow_entry(
 
 /// Whether `host` is `entry_host` or one of its subdomains. IP literals
 /// match only themselves. Case-insensitive, trailing-dot normalized.
+///
+/// A bare `*` matches any hostname, which is "the public internet" rather
+/// than "everything": it only waives the name check. The address guard in
+/// [`address_is_allowed`] still refuses loopback, private, link-local,
+/// CGNAT and metadata answers, so a name that resolves inward is denied
+/// whatever the allowlist says, unless the host is also named in
+/// `allow_private_hosts`.
 fn host_matches_entry(entry_host: &str, host: &str) -> bool {
+    if entry_host == ANY_HOST_ENTRY {
+        return true;
+    }
     let host = normalize_host(host);
     let entry = normalize_host(entry_host);
     if let Ok(entry_ip) = entry.parse::<IpAddr>() {
@@ -2430,6 +2446,47 @@ mod tests {
             accept_next("test listener", &mut || attempts.next().unwrap());
 
         assert_eq!(accepted, 42);
+    }
+
+    #[test]
+    fn wildcard_entry_matches_any_hostname_but_no_other_port() {
+        let allowlist = entries(&[ANY_HOST_ENTRY]);
+        for host in ["example.com", "api.example.com", "deep.api.example.com"] {
+            assert!(allowlist_matches(&allowlist, host), "{host}");
+        }
+        // Every port the default entry opens, and nothing else.
+        for port in DEFAULT_ALLOWED_PORTS {
+            assert!(
+                allowlist_permits(&allowlist, "example.com", port),
+                "{port}"
+            );
+        }
+        assert!(!allowlist_permits(&allowlist, "example.com", 22));
+        // A wildcard that names a port opens that port only.
+        let pinned = entries(&["*:8443"]);
+        assert!(allowlist_permits(&pinned, "anything.example", 8443));
+        assert!(!allowlist_permits(&pinned, "anything.example", 443));
+        // The launch validation accepts it, so it is not a silent typo.
+        assert_eq!(validate_allowlist(&allowlist), Ok(()));
+    }
+
+    #[test]
+    fn wildcard_keeps_the_address_guard() {
+        let config = ProxyConfig::new(entries(&[ANY_HOST_ENTRY]));
+        for addr in ["10.1.2.3", "192.168.1.4", "100.64.1.2", "127.0.0.1"] {
+            let ip: IpAddr = addr.parse().unwrap();
+            let endpoint = SocketAddr::from((ip, 443));
+            assert!(
+                !address_is_allowed("example.com", &endpoint, &config),
+                "{addr}"
+            );
+        }
+        let public: IpAddr = "93.184.216.34".parse().unwrap();
+        assert!(address_is_allowed(
+            "example.com",
+            &SocketAddr::from((public, 443)),
+            &config
+        ));
     }
 
     #[test]

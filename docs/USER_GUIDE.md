@@ -266,6 +266,12 @@ exists, append the host and port to its list.
 allow_private_hosts = ["llm.internal.example:8000"]
 ```
 
+A `*` entry allows every public host on ports 443 and 80, or only on the port
+it names (`*:8443`). It is the widest form the flag has: the launch review
+reports it as an open grant, `--prompt-hosts` adds nothing to it, and
+`allow_private_hosts = ["*"]` is refused. Loopback, private, link-local, and
+metadata addresses stay blocked.
+
 A hostname without a port allows ports 443 and 80. Naming a port allows
 only that port for the entry, including for private addresses.
 `--prompt-hosts` cannot override a missing port. If you get a 403 on Linux,

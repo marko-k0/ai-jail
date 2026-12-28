@@ -325,6 +325,13 @@ resolver is not fenced). It cannot combine with `--network` or `--browser`,
 Legacy repository `.ai-jail` policy may only shrink the list during migration,
 never grow it.
 
+A single `*` entry (`--allow-host '*'`) grants every public host on ports 443
+and 80, the widest form the flag has; naming a port pins it instead
+(`*:8443` opens only 8443). The address guard is unaffected, so loopback,
+private, ULA, link-local, carrier-grade NAT, and cloud-metadata addresses stay
+blocked, but every public service becomes reachable, so the launch review
+reports it as an OPEN grant and `--prompt-hosts` adds nothing under it.
+
 Private, ULA, and carrier-grade NAT addresses are blocked by default, even for
 an allowed hostname. For a self-hosted service, use the trusted
 `--allow-private-host HOST[:PORT]` flag or an `allow_private_hosts` entry in

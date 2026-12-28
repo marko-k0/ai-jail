@@ -228,6 +228,16 @@ impl StatusReport {
         if !config.allow_hosts.is_empty() {
             allowed.push("filtered_hosts".into());
         }
+        // A wildcard entry is not a filtered list: it waives the name check for
+        // every public host, so it is reported as OPEN authority rather than as
+        // a filtered host set.
+        if config
+            .allow_hosts
+            .iter()
+            .any(|host| host == crate::proxy::ANY_HOST_ENTRY)
+        {
+            open.push("any_public_host".into());
+        }
         if !config.allow_private_hosts.is_empty() {
             open.push("private_hosts".into());
         }

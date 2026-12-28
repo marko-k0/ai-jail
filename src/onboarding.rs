@@ -3028,7 +3028,13 @@ pub(crate) fn render_effective_access_with_forge(
             lines.push(format!("- {category}: {label} {}; mapped tree access; exact encoded source/destination; readable data can leave through allowed network access", safe_path(&displayed_path)?));
         }
     }
-    if !config.allow_hosts.is_empty() {
+    if config
+        .allow_hosts
+        .iter()
+        .any(|host| host == crate::proxy::ANY_HOST_ENTRY)
+    {
+        lines.push("- [ERROR] OPEN: any public host on ports 443 and 80; filtered TCP connections; loopback, private, CGNAT, link-local, and cloud-metadata addresses stay blocked; services can receive readable jail data".into());
+    } else if !config.allow_hosts.is_empty() {
         lines.push(format!("- [WARN] ALLOWED: public hosts {}; filtered TCP connections; named hosts and subdomains with private/loopback resolution blocked; services can receive readable jail data", config.allow_hosts.iter().map(|v| escape_control_bytes(v)).collect::<Vec<_>>().join(", ")));
     }
     if !config.allow_private_hosts.is_empty() {
@@ -4077,6 +4083,30 @@ mod tests {
             assert!(profile.grants.rw_maps.is_empty());
             std::fs::remove_dir_all(base).unwrap();
         }
+    }
+
+    #[test]
+    fn a_wildcard_allowlist_is_reviewed_as_open_authority() {
+        let rendered = render_effective_access(
+            &Config {
+                allow_hosts: vec![crate::proxy::ANY_HOST_ENTRY.into()],
+                ..Config::default()
+            },
+            Path::new("/work/project"),
+            "claude",
+            None,
+            &[],
+        )
+        .unwrap();
+        assert!(
+            rendered
+                .contains("[ERROR] OPEN: any public host on ports 443 and 80"),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("ALLOWED: public hosts *"),
+            "a wildcard is not a filtered host list: {rendered}"
+        );
     }
 
     #[test]
