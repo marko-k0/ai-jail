@@ -124,6 +124,14 @@ must durably verify its external destination before deleting the source.
     must never permit loopback, link-local, metadata, multicast, or unspecified
     addresses, and an untrusted project config must never grant or extend it.
 
+  - `--allow-any-host` / `allow_any_host` is a trusted-only filtered-egress
+    grant that waives the hostname check for every public host on ports 443 and
+    80. It is not a wildcard allowlist entry (the entry grammar still refuses
+    `*`); it must leave the SSRF address-range guard in place, so loopback,
+    private, unique-local, CGNAT, link-local, metadata, multicast, and
+    unspecified answers stay blocked. Untrusted project config must never grant
+    it.
+
   - `--prompt-hosts` / `prompt_hosts` is a trusted-only, Linux-only interactive
     exception for filtered egress. Project config must never enable it and
     `--lockdown` must disable it. Resolve before prompting and dial only that

@@ -331,13 +331,13 @@ fn validate_network_flags(config: &config::Config) -> Result<(), String> {
     proxy::validate_allowlist(config.allow_private_hosts())?;
     if config.network_enabled() {
         if config.has_filtered_hosts() {
-            return Err("--network and --allow-host/--allow-private-host are mutually exclusive: filtered egress and unrestricted network cannot be combined".into());
+            return Err("--network and --allow-host/--allow-any-host/--allow-private-host are mutually exclusive: filtered egress and unrestricted network cannot be combined".into());
         }
         // Automatic hosts cannot make unrestricted network filtered.
         validate_secret_egress(config)?;
     }
     if config.browser_profile().is_some() && config.has_filtered_hosts() {
-        return Err("--browser and --allow-host/--allow-private-host cannot be combined: browsers need real DNS and many domains".into());
+        return Err("--browser and --allow-host/--allow-any-host/--allow-private-host cannot be combined: browsers need real DNS and many domains".into());
     }
     validate_forward_ports(config)?;
     validate_publish_ports(config)
@@ -2356,6 +2356,7 @@ fn run(
         let mut proxy_config = proxy::ProxyConfig::new(allowlist);
         proxy_config.allow_private_hosts =
             config.allow_private_hosts().to_vec();
+        proxy_config.allow_any_host = config.allow_any_host_enabled();
         // Test-only escape hatches (tests/filtered_egress.rs,
         // tests/phantom_secrets.rs): let the end-to-end tests CONNECT to
         // loopback fixtures and trust a self-signed root. These are compiled
@@ -2394,6 +2395,7 @@ fn run(
         let mut proxy_config = proxy::ProxyConfig::new(allowlist);
         proxy_config.allow_private_hosts =
             config.allow_private_hosts().to_vec();
+        proxy_config.allow_any_host = config.allow_any_host_enabled();
         proxy_config.audit = audit_log.clone();
         proxy_config.egress = egress_log.clone();
         proxy_config.stats = std::sync::Arc::clone(&egress_stats);
@@ -2862,6 +2864,7 @@ fn run(
             command: &config.command,
             network_mode: network,
             allow_hosts: &audit_allow_hosts,
+            allow_any_host: config.allow_any_host_enabled(),
             lockdown: config.lockdown_enabled(),
             agent_state: config.agent_state_enabled(),
             gpu: config.gpu_enabled(),
@@ -3288,6 +3291,22 @@ mod tests {
         let error = validate_network_flags(&config).unwrap_err();
         assert!(error.contains("--allow-tcp-port is disabled"));
         assert!(error.contains("--allow-host"));
+    }
+
+    #[test]
+    fn any_host_is_filtered_egress_and_refused_with_network() {
+        let alone = Config {
+            allow_any_host: true,
+            ..Config::default()
+        };
+        assert_eq!(validate_network_flags(&alone), Ok(()));
+        let with_network = Config {
+            allow_any_host: true,
+            network: Some(true),
+            ..Config::default()
+        };
+        let error = validate_network_flags(&with_network).unwrap_err();
+        assert!(error.contains("--allow-any-host"), "{error}");
     }
 
     #[test]

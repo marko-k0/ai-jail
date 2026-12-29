@@ -225,7 +225,12 @@ impl StatusReport {
         } else {
             restricted.push("unrestricted_network".into());
         }
-        if !config.allow_hosts.is_empty() {
+        if config.allow_any_host {
+            // Any-public-host is not a filtered host list: the name check is
+            // waived, so it is reported as OPEN authority, like
+            // `allow_private_hosts`, not as a named filtered set.
+            open.push("any_public_host".into());
+        } else if !config.allow_hosts.is_empty() {
             allowed.push("filtered_hosts".into());
         }
         if !config.allow_private_hosts.is_empty() {
@@ -682,6 +687,33 @@ mod tests {
         let open = json["grants"]["open"].as_array().unwrap();
         assert!(open.iter().any(|grant| grant == "private_hosts"));
         assert!(open.iter().any(|grant| grant == "full_github"));
+    }
+
+    #[test]
+    fn status_reports_any_host_as_open_not_as_a_filtered_list() {
+        // A wrapper reading grants.allowed sees a named host list. Any-host is
+        // not one, so it must show up under grants.open instead.
+        let config = crate::config::Config {
+            allow_any_host: true,
+            ..crate::config::Config::default()
+        };
+        let report = StatusReport::build(StatusInput {
+            project: Path::new("/project"),
+            policy_path: Path::new("/project"),
+            profile_present: true,
+            named_profile: None,
+            onboarding_complete: true,
+            harnesses: &["claude".into()],
+            config: &config,
+            requests: &RequestSet::default(),
+            approved: &[],
+            blockers: Vec::new(),
+        });
+        let json = serde_json::to_value(report).unwrap();
+        let open = json["grants"]["open"].as_array().unwrap();
+        let allowed = json["grants"]["allowed"].as_array().unwrap();
+        assert!(open.iter().any(|grant| grant == "any_public_host"));
+        assert!(!allowed.iter().any(|grant| grant == "filtered_hosts"));
     }
 
     #[test]

@@ -333,6 +333,10 @@ pub(crate) struct LaunchRecord<'a> {
     pub command: &'a [String],
     pub network_mode: &'static str,
     pub allow_hosts: &'a [String],
+    /// The `--allow-any-host` grant: the hostname check was waived for every
+    /// public host. Written as its own key so the audit trail never hides it
+    /// behind an empty `allow_hosts` list.
+    pub allow_any_host: bool,
     pub lockdown: bool,
     pub agent_state: bool,
     pub gpu: bool,
@@ -674,6 +678,9 @@ pub(crate) fn launch_record(record: &LaunchRecord<'_>) -> serde_json::Value {
         if let Some(cpus) = record.cpus {
             object.insert("cpus".into(), cpus.into());
         }
+        if record.allow_any_host {
+            object.insert("allow_any_host".into(), true.into());
+        }
     }
     // Secret fields already carry key names only (`Widening.granted`).
     if let Some(profile) = record.profile
@@ -898,6 +905,7 @@ mod tests {
             command: &["claude".to_string(), "--continue".to_string()],
             network_mode: "filtered",
             allow_hosts: &["api.anthropic.com".to_string()],
+            allow_any_host: false,
             lockdown: false,
             agent_state: true,
             gpu: false,
@@ -954,6 +962,7 @@ mod tests {
             command: &[],
             network_mode: "off",
             allow_hosts: &[],
+            allow_any_host: false,
             lockdown: false,
             agent_state: false,
             gpu: false,
@@ -999,12 +1008,49 @@ mod tests {
     }
 
     #[test]
+    fn launch_record_names_an_any_host_grant() {
+        // With --allow-any-host the allow_hosts list can be empty; the grant
+        // must still be visible, or the trail reads as filtered-to-nothing.
+        let record = LaunchRecord {
+            command: &[],
+            network_mode: "filtered",
+            allow_hosts: &[],
+            allow_any_host: true,
+            lockdown: false,
+            agent_state: false,
+            gpu: false,
+            display: false,
+            audio: false,
+            kvm: false,
+            browser_profile: None,
+            project_config: false,
+            project_trusted: false,
+            project_source: "none",
+            project_grants: false,
+            project_constraints: false,
+            global_config: false,
+            profile: None,
+            rlimits: &[],
+            cpus: None,
+            exit_code: 0,
+            duration: std::time::Duration::ZERO,
+        };
+        assert_eq!(launch_record(&record)["allow_any_host"], true);
+        let without = LaunchRecord {
+            allow_any_host: false,
+            ..record
+        };
+        assert!(launch_record(&without).get("allow_any_host").is_none());
+    }
+
+    #[test]
     fn launch_record_adds_profile_only_when_selected() {
         use crate::config::{ProfileReport, Widening};
         let base = LaunchRecord {
             command: &[],
             network_mode: "off",
             allow_hosts: &[],
+            allow_any_host: false,
             lockdown: false,
             agent_state: false,
             gpu: false,

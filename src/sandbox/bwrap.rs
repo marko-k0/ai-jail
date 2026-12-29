@@ -1597,6 +1597,9 @@ fn landlock_wrapper_args_with_ecryptfs(
         args.push("--allow-host".into());
         args.push(host.clone());
     }
+    if config.allow_any_host_enabled() {
+        args.push("--allow-any-host".into());
+    }
     for host in config.allow_private_hosts() {
         args.push("--allow-private-host".into());
         args.push(host.clone());
@@ -5974,6 +5977,34 @@ mod tests {
                 .any(|arg| arg.contains("ai-jail-proxy-test")
                     && arg != &sock_src)
         );
+    }
+
+    #[test]
+    fn filtered_egress_forwards_allow_any_host_to_the_wrapper() {
+        let guard =
+            SandboxGuard::test_with_hosts(PathBuf::from("/tmp/test-hosts"));
+        let config = Config {
+            allow_any_host: true,
+            ..minimal_test_config()
+        };
+        let sources = MountSources::from_guard(&guard);
+        let sock = PathBuf::from("/tmp/ai-jail-proxy-test.sock");
+        let args = build_dry_run_args_full(
+            &config,
+            &std::env::temp_dir(),
+            &sources,
+            false,
+            Some(&sock),
+        )
+        .unwrap();
+        // The inner config must see the same grant, or its network_mode()
+        // would not resolve Filtered and the bridge rule would be missing.
+        assert!(
+            args.iter().any(|arg| arg == "--allow-any-host"),
+            "every grant must reach the wrapper: {args:?}"
+        );
+        // Any-host alone still selects filtered egress, not --network.
+        assert!(args.iter().any(|arg| arg == "--unshare-net"));
     }
 
     #[test]

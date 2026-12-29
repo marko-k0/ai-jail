@@ -3028,6 +3028,9 @@ pub(crate) fn render_effective_access_with_forge(
             lines.push(format!("- {category}: {label} {}; mapped tree access; exact encoded source/destination; readable data can leave through allowed network access", safe_path(&displayed_path)?));
         }
     }
+    if config.allow_any_host {
+        lines.push("- [WARN] ALLOWED: any public host on ports 443 and 80; filtered TCP connections; loopback, private, ULA, CGNAT, link-local, and cloud-metadata addresses stay blocked; services can receive readable jail data".into());
+    }
     if !config.allow_hosts.is_empty() {
         lines.push(format!("- [WARN] ALLOWED: public hosts {}; filtered TCP connections; named hosts and subdomains with private/loopback resolution blocked; services can receive readable jail data", config.allow_hosts.iter().map(|v| escape_control_bytes(v)).collect::<Vec<_>>().join(", ")));
     }
@@ -3227,6 +3230,7 @@ pub(crate) fn effective_has_open_authority(
         || config.allow_pty_enabled()
         || config.allow_loopback_connect_enabled()
         || !config.allow_private_hosts.is_empty()
+        || config.allow_any_host
         || config.env_pass.iter().any(|entry| open_env_entry(entry));
     if direct {
         return Ok(true);
@@ -3340,6 +3344,21 @@ mod tests {
         assert!(!review.contains("repository-bound forge runtime variable"));
         assert!(!review.contains("hostsecret"));
         assert!(!review.contains("orphan"));
+        assert!(effective_has_open_authority(&config, &project).unwrap());
+    }
+
+    #[test]
+    fn any_host_is_reviewed_as_open_public_egress() {
+        let project = std::env::temp_dir();
+        let config = Config {
+            allow_any_host: true,
+            ..Config::default()
+        };
+        let review = review_of(&config, None);
+        assert!(
+            review.contains("any public host on ports 443 and 80"),
+            "{review}"
+        );
         assert!(effective_has_open_authority(&config, &project).unwrap());
     }
 

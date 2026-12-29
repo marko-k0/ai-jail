@@ -79,6 +79,12 @@ pub(crate) struct ProxyConfig {
     /// These entries are also present in `allowlist`. The address-range
     /// exception applies to the ports permitted by each entry.
     pub allow_private_hosts: Vec<String>,
+    /// The `--allow-any-host` grant: waive the hostname check for every
+    /// public host, leaving the address-range guard in place. Unlike a
+    /// `*` entry it is not parsed from `allowlist`; the entry grammar
+    /// still refuses wildcards, and this is the explicit, typed grant
+    /// that takes their place.
+    pub allow_any_host: bool,
     /// Maximum simultaneous connections; excess is refused with 503.
     pub max_connections: usize,
     /// Timeout for dialing the CONNECT target.
@@ -138,6 +144,7 @@ impl ProxyConfig {
         ProxyConfig {
             allowlist,
             allow_private_hosts: Vec::new(),
+            allow_any_host: false,
             max_connections: 256,
             connect_timeout: Duration::from_secs(10),
             read_timeout: Duration::from_secs(10),
@@ -154,6 +161,48 @@ impl ProxyConfig {
             test_handler_delay: Duration::ZERO,
             #[cfg(test)]
             test_accept_paused: false,
+        }
+    }
+
+    /// Whether the name allowlist permits CONNECT to `host:port`, before
+    /// the address-range guard runs. The `--allow-any-host` grant opens the
+    /// default egress ports (`DEFAULT_ALLOWED_PORTS`) to every host; a named
+    /// entry can still add a port it names (`ssh.github.com:22`).
+    /// `danger_any_port` mirrors the test escape hatch the callers honour.
+    fn name_permits(&self, host: &str, port: u16) -> bool {
+        let named = if self.danger_any_port {
+            allowlist_matches(&self.allowlist, host)
+        } else {
+            allowlist_permits(&self.allowlist, host, port)
+        };
+        let any = self.allow_any_host
+            && (self.danger_any_port || DEFAULT_ALLOWED_PORTS.contains(&port));
+        named || any
+    }
+
+    /// Whether the hostname is covered at all, whatever the port: a named
+    /// host, or every host under `--allow-any-host`. Drives the prompt gate
+    /// and the `port-not-allowed` versus `not-in-allowlist` reason.
+    fn host_covered(&self, host: &str) -> bool {
+        self.allow_any_host || allowlist_matches(&self.allowlist, host)
+    }
+
+    /// The egress-log reason a permitted connection carries.
+    /// `any-public-host` means only `--allow-any-host` permitted it;
+    /// `in-allowlist` means a named entry did (the tighter grant wins, so
+    /// the log names it).
+    fn allow_reason(&self, host: &str, port: u16) -> &'static str {
+        let named = if self.danger_any_port {
+            allowlist_matches(&self.allowlist, host)
+        } else {
+            allowlist_permits(&self.allowlist, host, port)
+        };
+        if named {
+            "in-allowlist"
+        } else if self.allow_any_host {
+            "any-public-host"
+        } else {
+            "in-allowlist"
         }
     }
 }
@@ -907,12 +956,8 @@ fn handle_conn<S: ClientStream>(
     // bytes.
     conn.record.target(&host, port);
 
-    let host_listed = allowlist_matches(&shared.config.allowlist, &host);
-    let allowlisted = if shared.config.danger_any_port {
-        host_listed
-    } else {
-        allowlist_permits(&shared.config.allowlist, &host, port)
-    };
+    let host_listed = shared.config.host_covered(&host);
+    let allowlisted = shared.config.name_permits(&host, port);
     // The prompt answers for a host, so it only ever opens the default
     // ports: a listed host on an unlisted port is refused, never asked,
     // and an approved host does not gain its SSH port.
@@ -945,7 +990,7 @@ fn handle_conn<S: ClientStream>(
             return;
         }
     };
-    let mut allow_reason = "in-allowlist";
+    let mut allow_reason = shared.config.allow_reason(&host, port);
     let mut internal_ok = false;
     if prompting {
         match prompt_verdict(&shared, &host, port, &addrs) {
@@ -1685,11 +1730,7 @@ fn handle_http_termination<S: ClientStream>(
         .secrets
         .iter()
         .find(|b| b.host.eq_ignore_ascii_case(&host));
-    let permitted = if shared.config.danger_any_port {
-        allowlist_matches(&shared.config.allowlist, &host)
-    } else {
-        allowlist_permits(&shared.config.allowlist, &host, port)
-    };
+    let permitted = shared.config.name_permits(&host, port);
     if !permitted || binding.is_none() {
         reject(&mut client, &Reject::MethodNotAllowed);
         return;
@@ -2527,6 +2568,60 @@ mod tests {
             ]))
             .is_ok()
         );
+    }
+
+    #[test]
+    fn any_host_grant_permits_every_public_host_on_default_ports() {
+        let mut config = ProxyConfig::new(Vec::new());
+        config.allow_any_host = true;
+        for host in ["example.com", "api.example.com", "deep.api.example.com"] {
+            assert!(config.host_covered(host), "{host}");
+            for port in DEFAULT_ALLOWED_PORTS {
+                assert!(config.name_permits(host, port), "{host}:{port}");
+            }
+            // Port 443 and 80 only: the grant is not `--allow-tcp-port`.
+            assert!(!config.name_permits(host, 22), "{host}:22");
+            assert!(!config.name_permits(host, 8443), "{host}:8443");
+        }
+        // A named entry still adds a port it names, beside the any-host
+        // grant: the two compose, they do not exclude each other.
+        let mut composed = ProxyConfig::new(entries(&["ssh.github.com:22"]));
+        composed.allow_any_host = true;
+        assert!(composed.name_permits("anything.example", 443));
+        assert!(composed.name_permits("ssh.github.com", 22));
+        assert!(!composed.name_permits("anything.example", 22));
+        // The any-host reason names the tighter grant when one matched.
+        assert_eq!(
+            composed.allow_reason("anything.example", 443),
+            "any-public-host"
+        );
+        assert_eq!(composed.allow_reason("ssh.github.com", 22), "in-allowlist");
+    }
+
+    #[test]
+    fn any_host_grant_keeps_the_address_range_guard() {
+        let mut config = ProxyConfig::new(Vec::new());
+        config.allow_any_host = true;
+        for addr in [
+            "10.1.2.3",
+            "192.168.1.4",
+            "100.64.1.2",
+            "127.0.0.1",
+            "169.254.169.254",
+        ] {
+            let ip: IpAddr = addr.parse().unwrap();
+            let endpoint = SocketAddr::from((ip, 443));
+            assert!(
+                !address_is_allowed("example.com", &endpoint, &config),
+                "{addr} must stay blocked under any-host"
+            );
+        }
+        let public: IpAddr = "93.184.216.34".parse().unwrap();
+        assert!(address_is_allowed(
+            "example.com",
+            &SocketAddr::from((public, 443)),
+            &config
+        ));
     }
 
     #[test]
@@ -4468,6 +4563,29 @@ mod tests {
         let got = wait_lines(&h.path, 1);
         assert_eq!(got[0]["verdict"], "allow");
         assert_eq!(got[0]["reason"], "in-allowlist");
+    }
+
+    #[test]
+    fn an_any_host_permit_is_logged_as_its_own_grant() {
+        // Under --allow-any-host the log must say so, not read the same as a
+        // named entry. The echo fixture listens on an arbitrary loopback
+        // port, so the grant is run with danger_any_port: any-host still
+        // covers it, and the private-loopback dial needs danger_allow_private.
+        let echo = echo_server();
+        let mut config = ProxyConfig::new(Vec::new());
+        config.allow_any_host = true;
+        config.danger_allow_private = true;
+        config.danger_any_port = true;
+        let h = harness("any-host-log", config);
+        let s = send(
+            h.proxy.port(),
+            format!("CONNECT 127.0.0.1:{echo} HTTP/1.1\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(read_head(&s), REPLY_OK);
+        drop(s);
+        let got = wait_lines(&h.path, 1);
+        assert_eq!(got[0]["verdict"], "allow");
+        assert_eq!(got[0]["reason"], "any-public-host");
     }
 
     #[test]
