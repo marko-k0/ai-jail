@@ -6600,6 +6600,40 @@ tailscale = true
     }
 
     #[test]
+    fn auto_save_and_init_never_persist_allow_any_host() {
+        // The grant is trusted-only (CLI or global config): a project file
+        // carrying it is inert and warns on every later launch, so both
+        // persistence paths strip it, like allow_private_hosts.
+        let cli = CliArgs {
+            allow_any_host: true,
+            allow_private_hosts: vec!["git.internal.example".into()],
+            ..CliArgs::default()
+        };
+        for to_save in [
+            project_config_for_auto_save(
+                &cli,
+                Config::default(),
+                Path::new("/project"),
+            ),
+            project_config_for_init(
+                &cli,
+                Config::default(),
+                Path::new("/project"),
+            ),
+        ] {
+            assert!(!to_save.allow_any_host, "{to_save:?}");
+            assert!(to_save.allow_private_hosts.is_empty(), "{to_save:?}");
+            // And the saved file reloads warning-free.
+            let (_, warnings) = merge_with_global_report(
+                Config::default(),
+                to_save,
+                Path::new("/project"),
+            );
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+    }
+
+    #[test]
     fn auto_save_project_config_persists_cli_boolean_overrides() {
         let project = Config {
             no_gpu: Some(false),

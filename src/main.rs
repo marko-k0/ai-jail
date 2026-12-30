@@ -3529,6 +3529,17 @@ mod tests {
             ..Config::default()
         };
         assert!(validate_network_flags(&private).is_err());
+
+        // The any-host grant counts as filtered hosts too, so it needs the
+        // browser refusal as well (the message names it beside the others).
+        let any_host = Config {
+            browser_profile: Some("hard".into()),
+            allow_any_host: true,
+            ..Config::default()
+        };
+        let error = validate_network_flags(&any_host).unwrap_err();
+        assert!(error.contains("--browser"), "{error}");
+        assert!(error.contains("--allow-any-host"), "{error}");
     }
 
     #[test]

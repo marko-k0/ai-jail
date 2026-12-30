@@ -202,7 +202,10 @@ impl ProxyConfig {
         } else if self.allow_any_host {
             "any-public-host"
         } else {
-            "in-allowlist"
+            // Unreachable: allow_reason is only called for permitted
+            // connections, which require either a named match or
+            // --allow-any-host.
+            "unreachable"
         }
     }
 }

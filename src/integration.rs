@@ -230,7 +230,10 @@ impl StatusReport {
             // waived, so it is reported as OPEN authority, like
             // `allow_private_hosts`, not as a named filtered set.
             open.push("any_public_host".into());
-        } else if !config.allow_hosts.is_empty() {
+        }
+        if !config.allow_hosts.is_empty() {
+            // Reported alongside any_public_host when both are present, so
+            // wrappers can see the full picture.
             allowed.push("filtered_hosts".into());
         }
         if !config.allow_private_hosts.is_empty() {
@@ -714,6 +717,35 @@ mod tests {
         let allowed = json["grants"]["allowed"].as_array().unwrap();
         assert!(open.iter().any(|grant| grant == "any_public_host"));
         assert!(!allowed.iter().any(|grant| grant == "filtered_hosts"));
+    }
+
+    #[test]
+    fn status_reports_both_any_host_and_filtered_hosts_when_both_are_set() {
+        // When --allow-any-host is combined with named entries (e.g. for
+        // extra ports), wrappers see both grants so they can distinguish
+        // "any host plus some named" from "any host only".
+        let config = crate::config::Config {
+            allow_any_host: true,
+            allow_hosts: vec!["ssh.github.com:22".into()],
+            ..crate::config::Config::default()
+        };
+        let report = StatusReport::build(StatusInput {
+            project: Path::new("/project"),
+            policy_path: Path::new("/project"),
+            profile_present: true,
+            named_profile: None,
+            onboarding_complete: true,
+            harnesses: &["claude".into()],
+            config: &config,
+            requests: &RequestSet::default(),
+            approved: &[],
+            blockers: Vec::new(),
+        });
+        let json = serde_json::to_value(report).unwrap();
+        let open = json["grants"]["open"].as_array().unwrap();
+        let allowed = json["grants"]["allowed"].as_array().unwrap();
+        assert!(open.iter().any(|grant| grant == "any_public_host"));
+        assert!(allowed.iter().any(|grant| grant == "filtered_hosts"));
     }
 
     #[test]
