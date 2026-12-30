@@ -320,7 +320,8 @@ such as `*` and `*.example.com`. Use explicit hostnames. To reach every
 public host without naming each one, pass `--allow-any-host`: it opens ports
 443 and 80 to any public host and still refuses loopback, private, ULA,
 CGNAT, link-local, and cloud-metadata answers. The interactive prompt (`--prompt-hosts`) only ever
-opens 443 and 80. On Linux the fence is a
+opens 443 and 80; under `--allow-any-host` nothing is left unlisted, so the
+prompt has no effect and the launch says so. On Linux the fence is a
 private network namespace whose only reachable endpoint is an in-sandbox
 bridge; on macOS it is a seatbelt endpoint rule allowing outbound only to
 the proxy's loopback port. It is TCP/CONNECT-only:
@@ -365,7 +366,9 @@ With filtered egress on, `--secret ANTHROPIC_API_KEY=api.anthropic.com`
 value out of the sandbox: the child env carries an `AIJAIL-PHANTOM-…`
 placeholder, and the egress proxy swaps in the real value only for requests
 terminating at the bound host. The key must already be passed via `--env` or
-`--env-from-file`. One honest caveat: CONNECT tunnels stay opaque — this only
+`--env-from-file`. The bound host must be in `allow_hosts` or
+`allow_private_hosts`, or reachable through `--allow-any-host`: the check is
+whether the host is reachable, not a second allowlist. One honest caveat: CONNECT tunnels stay opaque — this only
 covers clients that can speak plain HTTP to the proxy (e.g. an
 `ANTHROPIC_BASE_URL=http://…` override); those requests are terminated and
 re-originated over TLS by the supervisor, which therefore sees that plaintext

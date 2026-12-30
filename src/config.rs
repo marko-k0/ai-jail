@@ -1048,6 +1048,10 @@ impl Config {
     pub fn allow_any_host_enabled(&self) -> bool {
         self.allow_any_host
     }
+    /// Whether egress to this host is granted, by a named entry or by the
+    /// any-host grant. Not whether the host was named: the grant answers
+    /// true for every public host, so an identity or policy decision must
+    /// not use this.
     pub fn host_is_allowlisted(&self, host: &str) -> bool {
         self.allow_any_host
             || crate::proxy::allowlist_matches(&self.allow_hosts, host)
