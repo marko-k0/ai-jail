@@ -192,6 +192,12 @@ OPTIONS:
                                    built-in filtered proxy, on ports 443 and 80, or on PORT
                                    alone when named (github.com:22, [::1]:8443; repeatable;
                                    implies filtered network mode; cannot combine with --network)
+    --allow-any-host               Allow CONNECT egress to every public host on ports 443
+                                   and 80, instead of naming each with --allow-host. Waives
+                                   the hostname check only: loopback, private, ULA, CGNAT,
+                                   link-local and cloud-metadata answers stay refused.
+                                   Implies filtered network mode; cannot combine with
+                                   --network (trusted config/CLI only)
     --prompt-hosts / --no-prompt-hosts
                                    In filtered egress mode, ask through a desktop
                                    notification (notify-send) about unlisted hosts on
@@ -286,6 +292,7 @@ pub struct CliArgs {
     pub allow_tcp_ports: Vec<u16>,
     pub allow_hosts: Vec<String>,
     pub allow_private_hosts: Vec<String>,
+    pub allow_any_host: bool,
     pub forward_ports: Vec<u16>,
     pub publish_ports: Vec<u16>,
     pub claude_dir: Option<PathBuf>,
@@ -545,6 +552,9 @@ pub fn parse_from(mut parser: lexopt::Parser) -> Result<CliArgs, String> {
                 crate::proxy::split_allow_entry(&host)
                     .map_err(|e| format!("--allow-host: {e}"))?;
                 args.allow_hosts.push(host.into_owned());
+            }
+            Long("allow-any-host") => {
+                args.allow_any_host = true;
             }
             Long("allow-private-host") => {
                 let val = parser.value().map_err(|e| e.to_string())?;
@@ -1185,6 +1195,7 @@ fn parse_rlimit_spec(spec: &str) -> Result<(String, String), String> {
 /// that invariant.
 const SANDBOX_LONG_FLAGS: &[&str] = &[
     "--harness",
+    "--allow-any-host",
     "--request-file",
     "--request",
     "--json",

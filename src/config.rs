@@ -177,6 +177,12 @@ where
     Ok(out)
 }
 
+/// serde helper: omit a `false` bool from rendered config, so a config
+/// file only carries `allow_any_host = true` when the grant is on.
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Config {
     /// Explicit harness identities supplied by a trusted wrapper. Runtime
@@ -396,6 +402,15 @@ pub struct Config {
     /// trusted capability: an untrusted project may not add entries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow_private_hosts: Vec<String>,
+    /// Filtered-egress grant: permit every public host on the default
+    /// egress ports (443 and 80), instead of naming each in `allow_hosts`.
+    /// It waives the name check only; loopback, private, ULA, CGNAT,
+    /// link-local and cloud-metadata answers stay refused by the SSRF
+    /// guard, whatever a name resolves to. This is the explicit alternative
+    /// to a `*` allowlist entry, which the entry grammar refuses. A
+    /// trusted capability: an untrusted project `.ai-jail` may not set it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_any_host: bool,
     /// Host loopback ports exposed on the sandbox's own loopback (Linux).
     /// Each is relayed through a Unix socket, so the private netns stays
     /// in place and only the named port crosses it. Trusted capability:
@@ -1028,12 +1043,24 @@ impl Config {
     pub fn allow_private_hosts(&self) -> &[String] {
         &self.allow_private_hosts
     }
+    /// Whether every public host is granted (the `--allow-any-host` grant),
+    /// as distinct from a named host list.
+    pub fn allow_any_host_enabled(&self) -> bool {
+        self.allow_any_host
+    }
+    /// Whether egress to this host is granted, by a named entry or by the
+    /// any-host grant. Not whether the host was named: the grant answers
+    /// true for every public host, so an identity or policy decision must
+    /// not use this.
     pub fn host_is_allowlisted(&self, host: &str) -> bool {
-        crate::proxy::allowlist_matches(&self.allow_hosts, host)
+        self.allow_any_host
+            || crate::proxy::allowlist_matches(&self.allow_hosts, host)
             || crate::proxy::allowlist_matches(&self.allow_private_hosts, host)
     }
     pub fn has_filtered_hosts(&self) -> bool {
-        !self.allow_hosts.is_empty() || !self.allow_private_hosts.is_empty()
+        self.allow_any_host
+            || !self.allow_hosts.is_empty()
+            || !self.allow_private_hosts.is_empty()
     }
     pub fn forward_ports(&self) -> &[u16] {
         &self.forward_ports
@@ -2344,6 +2371,7 @@ fn merge_trusted(global: Config, local: Config) -> Config {
     dedup_strings(&mut c.allow_hosts);
     c.allow_private_hosts.extend(local.allow_private_hosts);
     dedup_strings(&mut c.allow_private_hosts);
+    c.allow_any_host |= local.allow_any_host;
     c.forward_ports.extend(local.forward_ports);
     c.forward_ports.sort_unstable();
     c.forward_ports.dedup();
@@ -2996,6 +3024,18 @@ pub(crate) fn merge_layer_report(
             text,
         ));
     }
+    // Filtered egress that waives the name check is a trusted capability:
+    // an untrusted project or profile cannot widen to "every public host".
+    // A baseline grant survives; a local attempt is dropped with a warning.
+    if local.allow_any_host && !c.allow_any_host {
+        warnings.push(Refusal::new(
+            "allow_any_host",
+            vec!["true".to_string()],
+            format!(
+                "{layer} allow_any_host ignored (trusted config or CLI only)"
+            ),
+        ));
+    }
     // Port forwarding is shrink-only from an untrusted project, like
     // allow_hosts: a project cannot open a path to a host service.
     let dropped_forwards: Vec<_> = local
@@ -3615,6 +3655,10 @@ pub fn merge(cli: &CliArgs, existing: Config) -> Config {
         .extend(cli.allow_private_hosts.iter().cloned());
     dedup_strings(&mut config.allow_private_hosts);
 
+    if cli.allow_any_host {
+        config.allow_any_host = true;
+    }
+
     config
         .forward_ports
         .extend(cli.forward_ports.iter().copied());
@@ -3704,6 +3748,7 @@ fn drop_launch_only_fields(to_save: &mut Config) {
     to_save.forward_ports.clear();
     to_save.publish_ports.clear();
     to_save.allow_private_hosts.clear();
+    to_save.allow_any_host = false;
 }
 
 pub fn project_config_for_auto_save(
@@ -3957,15 +4002,25 @@ fn print_network_mode(config: &Config) {
     let v = match config.network_mode() {
         NetworkMode::Full => "enabled".to_string(),
         NetworkMode::Filtered => {
-            format!(
-                "filtered ({} hosts)",
-                config.allow_hosts.len() + config.allow_private_hosts.len()
-            )
+            if config.allow_any_host {
+                "filtered (any public host)".to_string()
+            } else {
+                format!(
+                    "filtered ({} hosts)",
+                    config.allow_hosts.len() + config.allow_private_hosts.len()
+                )
+            }
         }
         NetworkMode::Off => "disabled".to_string(),
     };
     output::status_header("  Network", &v);
     if config.network_mode() == NetworkMode::Filtered {
+        if config.allow_any_host {
+            output::status_header(
+                "  Allow any host",
+                "public hosts on ports 443 and 80",
+            );
+        }
         print_string_list("  Allow hosts", &config.allow_hosts);
         print_string_list("  Allow private hosts", &config.allow_private_hosts);
     }
@@ -5868,6 +5923,7 @@ no_gpu = true
         let config = Config {
             runtime_harnesses: Vec::new(),
             linked_global_policy: None,
+            allow_any_host: false,
             command: vec!["claude".into()],
             rw_maps: vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")],
             ro_maps: vec![PathBuf::from("/opt/data")],
@@ -6541,6 +6597,40 @@ tailscale = true
         let to_save =
             project_config_for_auto_save(&cli, project, Path::new("/project"));
         assert_eq!(to_save.command, vec!["claude"]);
+    }
+
+    #[test]
+    fn auto_save_and_init_never_persist_allow_any_host() {
+        // The grant is trusted-only (CLI or global config): a project file
+        // carrying it is inert and warns on every later launch, so both
+        // persistence paths strip it, like allow_private_hosts.
+        let cli = CliArgs {
+            allow_any_host: true,
+            allow_private_hosts: vec!["git.internal.example".into()],
+            ..CliArgs::default()
+        };
+        for to_save in [
+            project_config_for_auto_save(
+                &cli,
+                Config::default(),
+                Path::new("/project"),
+            ),
+            project_config_for_init(
+                &cli,
+                Config::default(),
+                Path::new("/project"),
+            ),
+        ] {
+            assert!(!to_save.allow_any_host, "{to_save:?}");
+            assert!(to_save.allow_private_hosts.is_empty(), "{to_save:?}");
+            // And the saved file reloads warning-free.
+            let (_, warnings) = merge_with_global_report(
+                Config::default(),
+                to_save,
+                Path::new("/project"),
+            );
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
     }
 
     #[test]
@@ -7340,6 +7430,63 @@ allow_tcp_ports = []
             warnings.iter().any(|w| w.text.contains("allow_hosts")
                 && w.text.contains("evil.com"))
         );
+    }
+
+    #[test]
+    fn a_project_cannot_grant_any_host() {
+        // Any-public-host is trusted-only: an untrusted project that asks for
+        // it is dropped with a warning, leaving the baseline's answer in place.
+        let baseline = Config::default();
+        let project = Config {
+            allow_any_host: true,
+            ..Config::default()
+        };
+        let (merged, warnings) =
+            merge_with_global_report(baseline, project, Path::new("/project"));
+        assert!(!merged.allow_any_host);
+        assert!(warnings.iter().any(|w| w.text.contains("allow_any_host")));
+        // A baseline grant survives a project that says nothing about it.
+        let baseline = Config {
+            allow_any_host: true,
+            ..Config::default()
+        };
+        let (merged, warnings) = merge_with_global_report(
+            baseline,
+            Config::default(),
+            Path::new("/project"),
+        );
+        assert!(merged.allow_any_host);
+        assert!(!warnings.iter().any(|w| w.text.contains("allow_any_host")));
+    }
+
+    #[test]
+    fn any_host_selects_filtered_mode_and_covers_every_host() {
+        let config = Config {
+            allow_any_host: true,
+            ..Config::default()
+        };
+        assert_eq!(config.network_mode(), NetworkMode::Filtered);
+        assert!(config.host_is_allowlisted("anything.example"));
+        assert!(config.has_filtered_hosts());
+        // A config without it stays Off and allowlists only named hosts.
+        let plain = Config::default();
+        assert_eq!(plain.network_mode(), NetworkMode::Off);
+        assert!(!plain.host_is_allowlisted("anything.example"));
+    }
+
+    #[test]
+    fn any_host_round_trips_through_toml() {
+        let config = Config {
+            allow_any_host: true,
+            ..Config::default()
+        };
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("allow_any_host = true"), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert!(back.allow_any_host);
+        // A false value is omitted, so a plain config never carries the key.
+        let off = toml::to_string(&Config::default()).unwrap();
+        assert!(!off.contains("allow_any_host"), "{off}");
     }
 
     #[test]
@@ -9344,6 +9491,7 @@ hide_dotdirs = [".my_secrets"]
         let config = Config {
             runtime_harnesses: Vec::new(),
             linked_global_policy: None,
+            allow_any_host: false,
             command: vec!["codex".into()],
             rw_maps: vec![PathBuf::from("/tmp/shared")],
             ro_maps: vec![],

@@ -68,6 +68,16 @@ fn host_prompt(
     if !config.prompt_hosts_enabled() || config.lockdown_enabled() {
         return None;
     }
+    if config.allow_any_host_enabled() {
+        // Nothing is unlisted under the grant, so there is no host left to
+        // ask about: say so instead of installing a prompt that never
+        // fires. `--lockdown` stays silent above, as before.
+        output::warn(
+            "--prompt-hosts has no effect with --allow-any-host: every \
+             public host is already granted",
+        );
+        return None;
+    }
     let Some(program) = sandbox::bwrap::trusted_system_binary("notify-send")
     else {
         output::warn(
@@ -208,6 +218,11 @@ fn prepare_secrets(
                 "--secret {key}: host must be a bare hostname, not {host:?}"
             ));
         }
+        // The host must be reachable, not necessarily named: the any-host
+        // grant makes every public host one, so a binding needs no matching
+        // `--allow-host` entry. Either way the real value reaches only this
+        // host's terminated requests, and an inward-resolving name is still
+        // refused by the proxy's address-range guard when it dials.
         if !config.host_is_allowlisted(&host) {
             return Err(format!(
                 "--secret {key}: {host} is not in allow_hosts or allow_private_hosts \
@@ -331,13 +346,13 @@ fn validate_network_flags(config: &config::Config) -> Result<(), String> {
     proxy::validate_allowlist(config.allow_private_hosts())?;
     if config.network_enabled() {
         if config.has_filtered_hosts() {
-            return Err("--network and --allow-host/--allow-private-host are mutually exclusive: filtered egress and unrestricted network cannot be combined".into());
+            return Err("--network and --allow-host/--allow-any-host/--allow-private-host are mutually exclusive: filtered egress and unrestricted network cannot be combined".into());
         }
         // Automatic hosts cannot make unrestricted network filtered.
         validate_secret_egress(config)?;
     }
     if config.browser_profile().is_some() && config.has_filtered_hosts() {
-        return Err("--browser and --allow-host/--allow-private-host cannot be combined: browsers need real DNS and many domains".into());
+        return Err("--browser and --allow-host/--allow-any-host/--allow-private-host cannot be combined: browsers need real DNS and many domains".into());
     }
     validate_forward_ports(config)?;
     validate_publish_ports(config)
@@ -2356,6 +2371,7 @@ fn run(
         let mut proxy_config = proxy::ProxyConfig::new(allowlist);
         proxy_config.allow_private_hosts =
             config.allow_private_hosts().to_vec();
+        proxy_config.allow_any_host = config.allow_any_host_enabled();
         // Test-only escape hatches (tests/filtered_egress.rs,
         // tests/phantom_secrets.rs): let the end-to-end tests CONNECT to
         // loopback fixtures and trust a self-signed root. These are compiled
@@ -2394,6 +2410,7 @@ fn run(
         let mut proxy_config = proxy::ProxyConfig::new(allowlist);
         proxy_config.allow_private_hosts =
             config.allow_private_hosts().to_vec();
+        proxy_config.allow_any_host = config.allow_any_host_enabled();
         proxy_config.audit = audit_log.clone();
         proxy_config.egress = egress_log.clone();
         proxy_config.stats = std::sync::Arc::clone(&egress_stats);
@@ -2862,6 +2879,7 @@ fn run(
             command: &config.command,
             network_mode: network,
             allow_hosts: &audit_allow_hosts,
+            allow_any_host: config.allow_any_host_enabled(),
             lockdown: config.lockdown_enabled(),
             agent_state: config.agent_state_enabled(),
             gpu: config.gpu_enabled(),
@@ -3291,6 +3309,64 @@ mod tests {
     }
 
     #[test]
+    fn any_host_is_filtered_egress_and_refused_with_network() {
+        let alone = Config {
+            allow_any_host: true,
+            ..Config::default()
+        };
+        assert_eq!(validate_network_flags(&alone), Ok(()));
+        let with_network = Config {
+            allow_any_host: true,
+            network: Some(true),
+            ..Config::default()
+        };
+        let error = validate_network_flags(&with_network).unwrap_err();
+        assert!(error.contains("--allow-any-host"), "{error}");
+    }
+
+    #[test]
+    fn any_host_grant_covers_a_secret_on_an_unnamed_host() {
+        // The grant's name check makes any public host reachable, so the
+        // binding needs no matching entry; without the grant it does.
+        let bind = |allow_hosts: &[&str], any_host: bool| {
+            let mut config = Config {
+                allow_any_host: any_host,
+                allow_hosts: allow_hosts
+                    .iter()
+                    .map(|h| (*h).to_string())
+                    .collect(),
+                env_pass: vec!["KEY=real".into()],
+                secret_hosts: [("KEY".into(), "evil.example".into())]
+                    .into_iter()
+                    .collect(),
+                ..Config::default()
+            };
+            super::prepare_secrets(&mut config)
+        };
+        let error = bind(&["example.com"], false).unwrap_err();
+        assert!(
+            error.contains("not in allow_hosts or allow_private_hosts"),
+            "{error}"
+        );
+        let bindings = bind(&[], true).unwrap();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].host, "evil.example");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn any_host_grant_makes_the_prompt_inert() {
+        // Every public host is already granted, so no host could be asked
+        // about: the resolver declines to install a prompt.
+        let config = Config {
+            allow_any_host: true,
+            prompt_hosts: Some(true),
+            ..Config::default()
+        };
+        assert!(super::host_prompt(&config).is_none());
+    }
+
+    #[test]
     fn forward_port_contradictions_hard_error() {
         let with_network = Config {
             network: Some(true),
@@ -3453,6 +3529,17 @@ mod tests {
             ..Config::default()
         };
         assert!(validate_network_flags(&private).is_err());
+
+        // The any-host grant counts as filtered hosts too, so it needs the
+        // browser refusal as well (the message names it beside the others).
+        let any_host = Config {
+            browser_profile: Some("hard".into()),
+            allow_any_host: true,
+            ..Config::default()
+        };
+        let error = validate_network_flags(&any_host).unwrap_err();
+        assert!(error.contains("--browser"), "{error}");
+        assert!(error.contains("--allow-any-host"), "{error}");
     }
 
     #[test]

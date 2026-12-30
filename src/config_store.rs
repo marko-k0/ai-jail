@@ -1905,6 +1905,7 @@ enum StaticRenderer {
     TcpPorts,
     Hosts,
     PrivateHosts,
+    AnyHost,
     ForwardPorts,
     PublishPorts,
     ClaudeDir,
@@ -2058,6 +2059,7 @@ const CONFIG_FIELD_POLICY: &[ConfigFieldPolicy] = &[
     static_policy!("allow_tcp_ports", Authority, TcpPorts),
     static_policy!("allow_hosts", Authority, Hosts),
     static_policy!("allow_private_hosts", Authority, PrivateHosts),
+    static_policy!("allow_any_host", Authority, AnyHost),
     static_policy!("forward_ports", Authority, ForwardPorts),
     static_policy!("publish_ports", Authority, PublishPorts),
     static_policy!("claude_dir", Authority, ClaudeDir),
@@ -2275,6 +2277,13 @@ fn render_static_authority(
             .filter(|h| !baseline.allow_private_hosts.contains(h))
             .map(|h| format!("private-host {h}"))
             .collect(),
+        StaticRenderer::AnyHost => {
+            if config.allow_any_host && !baseline.allow_any_host {
+                vec!["any-public-host".to_string()]
+            } else {
+                Vec::new()
+            }
+        }
         StaticRenderer::ForwardPorts => config
             .forward_ports
             .iter()
@@ -2884,6 +2893,12 @@ mod tests {
             ["private-host db.internal"]
         ),
         expected_authority!(
+            "allow_any_host",
+            Authority,
+            AnyHost,
+            ["any-public-host"]
+        ),
+        expected_authority!(
             "forward_ports",
             Authority,
             ForwardPorts,
@@ -2980,6 +2995,7 @@ mod tests {
             "allow_private_hosts" => {
                 config.allow_private_hosts = vec!["db.internal".into()];
             }
+            "allow_any_host" => config.allow_any_host = true,
             "forward_ports" => config.forward_ports = vec![8080],
             "publish_ports" => config.publish_ports = vec![9090],
             "claude_dir" => config.claude_dir = Some("/outside/claude".into()),

@@ -270,6 +270,15 @@ A hostname without a port allows ports 443 and 80. Naming a port allows
 only that port for the entry, including for private addresses.
 Both host lists reject wildcard entries such as `*` and `*.example.com`.
 A parent hostname includes the parent itself and its subdomains.
+
+To reach every public host without naming each one, pass `--allow-any-host`
+(or set `allow_any_host = true` in trusted config). It opens ports 443 and
+80 to any public host and keeps the loopback, private, ULA, CGNAT,
+link-local, and cloud-metadata block in place; a name that resolves inward
+is still refused unless it is also named by `--allow-private-host`. It is a
+trusted, named grant, not a wildcard entry: the `--allow-host` grammar still
+rejects `*`. It cannot be combined with `--network`, and an untrusted project
+`.ai-jail` cannot set it.
 `--prompt-hosts` cannot override a missing port. If you get a 403 on Linux,
 use `--egress-log PATH` and look for `port-not-allowed` to confirm that the
 host matched and the requested port was outside the grant.

@@ -42,7 +42,16 @@ fn filtered_run_locked(
     lockdown: bool,
 ) -> Output {
     let _lock = SANDBOX_RUN_LOCK.lock().unwrap();
-    filtered_run_holding_lock(allow_hosts, extra_env, script, lockdown)
+    filtered_run_holding_lock(allow_hosts, extra_env, script, lockdown, false)
+}
+
+/// Same filtered sandbox with `--allow-any-host` instead of a named list.
+fn filtered_run_any_host(
+    allow_hosts: &[&str],
+    extra_env: &[(&str, &str)],
+    script: &str,
+) -> Output {
+    filtered_run_holding_lock(allow_hosts, extra_env, script, false, true)
 }
 
 /// The body of [`filtered_run_locked`], for a caller that already holds
@@ -52,11 +61,15 @@ fn filtered_run_holding_lock(
     extra_env: &[(&str, &str)],
     script: &str,
     lockdown: bool,
+    any_host: bool,
 ) -> Output {
     let mut command = Command::new(ai_jail());
     command.args(["--clean", "--no-status-bar", "--exec"]);
     if lockdown {
         command.arg("--lockdown");
+    }
+    if any_host {
+        command.arg("--allow-any-host");
     }
     for host in allow_hosts {
         command.args(["--allow-host", host]);
@@ -156,6 +169,35 @@ fn filtered_egress_disallowed_host_gets_403() {
         !stdout.contains("CURL_EXIT=0"),
         "disallowed host tunneled: {stdout:?}"
     );
+}
+
+#[test]
+fn filtered_egress_any_host_grant_tunnels_end_to_end() {
+    require_bwrap_net!();
+    require_curl!();
+    // A bare `--allow-any-host` with no named entry has to survive the bwrap
+    // re-exec, the bridge and the proxy: the fixture is reachable only if the
+    // inner launch resolved filtered egress and the proxy applied the grant.
+    // Port scoping (443/80 only) is unit-tested in src/proxy.rs instead: this
+    // harness sets AI_JAIL_TEST_PROXY_ALLOW_PRIVATE, which disables the port
+    // gate along with the SSRF guard, so a port assertion here proves nothing.
+    let fixture = http_fixture();
+    let script = format!(
+        "curl --noproxy '' -p -sS {CURL_RETRY} http://127.0.0.1:{fixture}/; \
+         echo \"EXIT=$?\""
+    );
+    let output = filtered_run_any_host(&[], &[], &script);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "sandbox run failed: stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert!(
+        stdout.contains("EXIT=0"),
+        "an unnamed host did not tunnel under the grant: {stdout:?}"
+    );
+    assert!(stdout.contains("ok"), "fixture body missing: {stdout:?}");
 }
 
 #[test]
@@ -296,7 +338,8 @@ fn filtered_egress_bridge_does_not_outlive_sandbox() {
     // released early, another test's sandbox (and its bridge) can start
     // inside the scan window and be counted as this one's survivor.
     let _lock = SANDBOX_RUN_LOCK.lock().unwrap();
-    let output = filtered_run_holding_lock(&["127.0.0.1"], &[], "true", false);
+    let output =
+        filtered_run_holding_lock(&["127.0.0.1"], &[], "true", false, false);
     assert!(output.status.success());
 
     // The bridge is a process inside the sandbox's private pid
